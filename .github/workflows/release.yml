@@ -1,0 +1,17 @@
+name: Build skill zips for a release
+# Publish a release on GitHub (e.g. tag v1.0.0) and this attaches
+# one upload-ready .zip per skill, plus an all-in-one zip.
+on:
+  release:
+    types: [published]
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/package.sh
+      - run: gh release upload "${{ github.event.release.tag_name }}" dist/*.zip --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}

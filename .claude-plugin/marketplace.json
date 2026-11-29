@@ -1,0 +1,25 @@
+{
+  "name": "helpmenaomi-marketing-ops",
+  "description": "Free, read-only Claude skills for marketing operations by Naomi D. Nakashima.",
+  "owner": {
+    "name": "Naomi D. Nakashima",
+    "url": "https://helpmenaomi.com"
+  },
+  "plugins": [
+    {
+      "name": "email-deliverability",
+      "source": "./plugins/email-deliverability",
+      "description": "Email and deliverability: pre-send QA, spam triage, list sunset policy, and the email revenue business case."
+    },
+    {
+      "name": "crm-data-lifecycle",
+      "source": "./plugins/crm-data-lifecycle",
+      "description": "CRM, data and lifecycle: contact cleanup, lifecycle stages, lead scoring, and CRM migration mapping."
+    },
+    {
+      "name": "campaigns-automation",
+      "source": "./plugins/campaigns-automation",
+      "description": "Campaigns and automation: campaign build specs, workflow documentation, UTM governance, and martech stack audits."
+    }
+  ]
+}
