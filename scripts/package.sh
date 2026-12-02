@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Build one upload-ready .zip per skill (plus one with everything) into dist/.
-# Each zip holds a single skill folder, which is what Claude's skill upload expects.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 rm -rf dist && mkdir -p dist
