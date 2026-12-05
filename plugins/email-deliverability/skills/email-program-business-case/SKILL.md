@@ -13,7 +13,7 @@ Leaders don't fund "better email." They fund a number with a range, a plan, and 
 
 Uses the free **Email Revenue Case** MCP server:
 - Endpoint: `https://mcp.helpmenaomi.com/email-revenue-case`
-- Add it in Claude: Customize › Connectors › Add custom connector, paste the URL, leave sign-in off. Details: https://helpmenaomi.com/mcp-servers/
+- Add it in Claude: Plugins › Add › custom connector, paste the URL, leave sign-in off. Details: https://helpmenaomi.com/mcp-servers/
 
 Its tools: `build_program_case` (several flows plus campaigns in one case), `estimate_flow_revenue`, `estimate_campaign_revenue`, `estimate_deliverability_lift`, and `list_benchmarks`. If they aren't connected, say once how to add the server. Then work only from the user's own numbers. Don't invent benchmark figures from memory.
 

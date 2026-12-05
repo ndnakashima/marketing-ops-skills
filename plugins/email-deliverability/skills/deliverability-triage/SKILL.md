@@ -13,7 +13,7 @@ By Naomi D. Nakashima · helpmenaomi.com
 
 This skill works best with the free **Deliverability Check** MCP server, which live-checks SPF, DKIM, DMARC, MX and BIMI and ranks fixes:
 - Endpoint: `https://mcp.helpmenaomi.com/deliverability-check`
-- Add it in Claude: Customize › Connectors › Add custom connector, paste the URL, leave sign-in off. Details: https://helpmenaomi.com/mcp-servers/
+- Add it in Claude: Plugins › Add › custom connector, paste the URL, leave sign-in off. Details: https://helpmenaomi.com/mcp-servers/
 
 If its tools are available (`audit_domain`, `check_spf`, `check_dkim`, `check_dmarc`, `check_mx`, `check_bimi`, `explain_record`), use them. Don't guess DNS from memory; records change. If they aren't available, tell the user once how to add the server, then continue with what they can paste (DNS records, bounce messages, headers).
 

@@ -13,7 +13,7 @@ Most teams can't list their own stack. Tools pile up, contracts auto-renew, tags
 
 Uses the free **MarTech Stack Check** MCP server:
 - Endpoint: `https://mcp.helpmenaomi.com/stack-check`
-- Add it in Claude: Customize › Connectors › Add custom connector, paste the URL, leave sign-in off. Details: https://helpmenaomi.com/mcp-servers/
+- Add it in Claude: Plugins › Add › custom connector, paste the URL, leave sign-in off. Details: https://helpmenaomi.com/mcp-servers/
 
 Its tools: `check_stack` (DNS + homepage), `check_email_stack` (email platforms from DNS), `check_page_tags` (one page's tags), `compare_stacks` (2–3 companies side by side). If they aren't connected, say once how to add the server, then work from what the user tells you and pastes.
 
