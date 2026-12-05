@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """CRM Export Cleanup: dedupe and standardize a contact CSV, logging every change.
 
-By Naomi D. Nakashima, helpmenaomi.com. Standard library only.
-
-Example:
-  python3 clean_contacts.py contacts.csv --out cleaned --email Email --first "First Name" \
-      --last "Last Name" --company Company --title "Job Title" --country Country \
-      --state State --phone Phone --winner complete --country-format name
+Usage: clean_contacts.py contacts.csv --email Email [--first COL] [--last COL] [--company COL]
+       [--title COL] [--country COL] [--state COL] [--phone COL] [--date COL] [--out DIR]
 """
-import argparse, csv, json, os, re, sys
+import argparse
+import csv
+import json
+import os
+import re
+import sys
 from collections import Counter, defaultdict
 
 csv.field_size_limit(10**8)
@@ -25,7 +26,7 @@ TYPOS = {"gmial.com": "gmail.com", "gmai.com": "gmail.com", "gmail.co": "gmail.c
          "gnail.com": "gmail.com", "hotmial.com": "hotmail.com", "hotmail.co": "hotmail.com", "yaho.com": "yahoo.com",
          "yahoo.co": "yahoo.com", "outlok.com": "outlook.com", "iclod.com": "icloud.com"}
 
-COUNTRIES = {  # ISO2: (name, aliases)
+COUNTRIES = {
  "US": ("United States", ["usa", "u.s.", "u.s.a.", "united states of america", "america", "us"]),
  "CA": ("Canada", ["can"]), "MX": ("Mexico", ["méxico"]), "GB": ("United Kingdom", ["uk", "u.k.", "great britain", "england", "scotland", "wales", "northern ireland", "britain", "gbr"]),
  "IE": ("Ireland", ["eire", "republic of ireland"]), "DE": ("Germany", ["deutschland", "deu"]), "FR": ("France", ["fra"]),
@@ -71,51 +72,62 @@ FUNCTION = [("Marketing", r"marketing|demand gen|growth|brand|content|seo|cmo|co
             ("Executive", r"\bceo\b|founder|owner|president|general manager")]
 
 
-def key(v):
-    return re.sub(r"\s+", " ", v.lower().replace(".", "")).strip()
+COLUMN_ARGS = ("email", "first", "last", "company", "title", "country", "state", "phone", "date")
 
 
-def build_lookup(table, extra=None):
-    lk = {}
-    for code, val in table.items():
-        name, aliases = (val if isinstance(val, tuple) else (val, []))
-        for k in [code, name] + aliases:
-            lk[key(k)] = (code, name)
-    return lk
-
-C_LK = build_lookup(COUNTRIES)
-S_LK = {**build_lookup(US_STATES), **build_lookup(CA_PROV)}
+def key(value):
+    return " ".join(value.lower().replace(".", "").split())
 
 
-def norm_name(v):
-    v = re.sub(r"\s+", " ", v.strip())
-    if v and (v.isupper() or v.islower()):
-        v = " ".join(w[:1].upper() + w[1:].lower() if not re.match(r"^(de|da|del|la|van|von|der|di|le)$", w, re.I) else w.lower()
-                     for w in v.split(" "))
-        v = re.sub(r"\b(Mc|O')([a-z])", lambda m: m.group(1) + m.group(2).upper(), v)
-        v = re.sub(r"-([a-z])", lambda m: "-" + m.group(1).upper(), v)
-    return v
+def build_lookup(table):
+    lookup = {}
+    for code, (name, aliases) in table.items():
+        for alias in [code, name, *aliases]:
+            lookup[key(alias)] = (code, name)
+    return lookup
 
 
-def classify_email(e):
-    if not e:
+COUNTRY_LOOKUP = build_lookup(COUNTRIES)
+STATE_LOOKUP = build_lookup({code: (name, []) for code, name in {**US_STATES, **CA_PROV}.items()})
+
+
+def norm_name(value):
+    value = " ".join(value.split())
+    if value and (value.isupper() or value.islower()):
+        value = " ".join(w.lower() if re.fullmatch(r"de|da|del|la|van|von|der|di|le", w, re.I) else w[:1].upper() + w[1:].lower()
+                         for w in value.split(" "))
+        value = re.sub(r"\b(Mc|O')([a-z])", lambda m: m.group(1) + m.group(2).upper(), value)
+        value = re.sub(r"-([a-z])", lambda m: "-" + m.group(1).upper(), value)
+    return value
+
+
+def classify_email(email):
+    if not email:
         return "missing"
-    if not EMAIL_RE.match(e):
+    if not EMAIL_RE.match(email):
         return "malformed"
-    local, dom = e.rsplit("@", 1)
-    if dom in DISPOSABLE:
+    local, domain = email.rsplit("@", 1)
+    if domain in DISPOSABLE:
         return "disposable"
     if local.split("+")[0] in ROLE:
         return "role-based"
     return "valid"
 
 
+def first_match(patterns, text):
+    return next((label for label, rx in patterns if re.search(rx, text)), "") if text else ""
+
+
+def filled(value):
+    return bool(str(value or "").strip())
+
+
 def main():
     p = argparse.ArgumentParser(description="Clean a CRM contact export")
     p.add_argument("file")
     p.add_argument("--out", default="cleaned")
-    for f in ("email", "first", "last", "company", "title", "country", "state", "phone", "date"):
-        p.add_argument("--" + f, default=None, help=f"column name for {f}")
+    for col in COLUMN_ARGS:
+        p.add_argument("--" + col, help=f"column name for {col}")
     p.add_argument("--key", choices=["email", "email+company"], default="email")
     p.add_argument("--winner", choices=["complete", "first", "recent"], default="complete")
     p.add_argument("--country-format", choices=["name", "code"], default="name")
@@ -127,106 +139,127 @@ def main():
         sys.exit("--winner recent needs --date")
 
     with open(a.file, newline="", encoding="utf-8-sig", errors="replace") as fh:
-        sample = fh.read(4096); fh.seek(0)
         try:
-            dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+            dialect = csv.Sniffer().sniff(fh.read(4096), delimiters=",;\t|")
         except csv.Error:
             dialect = csv.excel
+        fh.seek(0)
         rows = list(csv.DictReader(fh, dialect=dialect))
     if not rows:
         sys.exit("No rows found")
     cols = list(rows[0].keys())
-    for f in ("email", "first", "last", "company", "title", "country", "state", "phone", "date"):
-        c = getattr(a, f)
-        if c and c not in cols:
-            sys.exit(f"Column '{c}' not found. Columns: {cols}")
+    for col in COLUMN_ARGS:
+        name = getattr(a, col)
+        if name and name not in cols:
+            sys.exit(f"Column '{name}' not found. Columns: {cols}")
 
-    log, review, unknown = [], [], defaultdict(Counter)
+    log, review = [], []
     rules = Counter()
-    def change(i, col, old, new, rule):
-        if old != new:
-            log.append({"row": i, "column": col, "old": old, "new": new, "rule": rule}); rules[rule] += 1
+    unknown = defaultdict(Counter)
 
-    for i, r in enumerate(rows, start=2):  # row 2 = first data row in a spreadsheet
-        r["_row"] = i
-        for k in cols:
-            if isinstance(r.get(k), str):
-                s = r[k].strip()
-                if s != r[k]:
-                    change(i, k, r[k], s, "trim whitespace"); r[k] = s
-        e = (r.get(a.email) or "").strip().lower().strip("<>.,;'\"")
-        e = re.sub(r"^mailto:", "", e)
+    def change(row, col, old, new, rule):
+        if old != new:
+            log.append({"row": row, "column": col, "old": old, "new": new, "rule": rule})
+            rules[rule] += 1
+
+    # Standardize each row
+    for sheet_row, r in enumerate(rows, start=2):
+        r["_row"] = sheet_row
+        for col in cols:
+            if isinstance(r.get(col), str) and r[col] != r[col].strip():
+                change(sheet_row, col, r[col], r[col].strip(), "trim whitespace")
+                r[col] = r[col].strip()
+
+        email = re.sub(r"^mailto:", "", (r.get(a.email) or "").strip().lower().strip("<>.,;'\""))
         rule = "normalize email"
-        if a.fix_typos and "@" in e:
-            d = e.rsplit("@", 1)[1]
-            if d in TYPOS:
-                e = e.rsplit("@", 1)[0] + "@" + TYPOS[d]; rule = "fix email domain typo"
-        change(i, a.email, r.get(a.email) or "", e, rule); r[a.email] = e
-        if a.email and not a.fix_typos and "@" in e and e.rsplit("@", 1)[1] in TYPOS:
-            unknown["possible_email_typo"][e.rsplit("@", 1)[1]] += 1
-        r["email_status"] = classify_email(e)
-        for f in (a.first, a.last):
-            if f:
-                n = norm_name(r.get(f) or ""); change(i, f, r.get(f) or "", n, "fix name casing"); r[f] = n
+        if "@" in email:
+            local, domain = email.rsplit("@", 1)
+            if domain in TYPOS:
+                if a.fix_typos:
+                    email, rule = f"{local}@{TYPOS[domain]}", "fix email domain typo"
+                else:
+                    unknown["possible_email_typo"][domain] += 1
+        change(sheet_row, a.email, r.get(a.email) or "", email, rule)
+        r[a.email] = email
+        r["email_status"] = classify_email(email)
+
+        for col in (a.first, a.last):
+            if col:
+                name = norm_name(r.get(col) or "")
+                change(sheet_row, col, r.get(col) or "", name, "fix name casing")
+                r[col] = name
         if a.country and r.get(a.country):
-            hit = C_LK.get(key(r[a.country]))
+            hit = COUNTRY_LOOKUP.get(key(r[a.country]))
             if hit:
-                n = hit[1] if a.country_format == "name" else hit[0]
-                change(i, a.country, r[a.country], n, "standardize country"); r[a.country] = n
+                value = hit[1] if a.country_format == "name" else hit[0]
+                change(sheet_row, a.country, r[a.country], value, "standardize country")
+                r[a.country] = value
             else:
                 unknown["country"][r[a.country]] += 1
         if a.state and r.get(a.state):
-            hit = S_LK.get(key(r[a.state]))
+            hit = STATE_LOOKUP.get(key(r[a.state]))
             if hit:
-                change(i, a.state, r[a.state], hit[1], "standardize state/province"); r[a.state] = hit[1]
+                change(sheet_row, a.state, r[a.state], hit[1], "standardize state/province")
+                r[a.state] = hit[1]
             else:
                 unknown["state"][r[a.state]] += 1
         if a.phone:
             r["phone_digits"] = re.sub(r"\D", "", r.get(a.phone) or "")
         if a.title:
-            t = (r.get(a.title) or "").lower()
-            r["title_seniority"] = next((n for n, rx in SENIORITY if re.search(rx, t)), "") if t else ""
-            r["title_function"] = next((n for n, rx in FUNCTION if re.search(rx, t)), "") if t else ""
+            title = (r.get(a.title) or "").lower()
+            r["title_seniority"] = first_match(SENIORITY, title)
+            r["title_function"] = first_match(FUNCTION, title)
 
+    # Merge duplicates
     keep, groups = [], defaultdict(list)
     for r in rows:
         if r["email_status"] in ("missing", "malformed"):
-            review.append({**r, "review_reason": f"email {r['email_status']}"}); continue
-        k = r[a.email] + ("|" + (r.get(a.company) or "").lower() if a.key == "email+company" and a.company else "")
-        groups[k].append(r)
+            review.append({**r, "review_reason": f"email {r['email_status']}"})
+            continue
+        group = r[a.email]
+        if a.key == "email+company" and a.company:
+            group += "|" + (r.get(a.company) or "").lower()
+        groups[group].append(r)
     merged = 0
-    for k, g in groups.items():
-        if len(g) == 1:
-            keep.append(g[0]); continue
+    for group in groups.values():
         if a.winner == "complete":
-            g.sort(key=lambda r: -sum(bool(str(r.get(c) or "").strip()) for c in cols))
+            group.sort(key=lambda r: -sum(filled(r.get(c)) for c in cols))
         elif a.winner == "recent":
-            g.sort(key=lambda r: r.get(a.date) or "", reverse=True)
-        win = g[0]
-        for lose in g[1:]:
-            for c in cols:
-                if not str(win.get(c) or "").strip() and str(lose.get(c) or "").strip():
-                    change(win["_row"], c, "", lose[c], f"filled from duplicate row {lose['_row']}"); win[c] = lose[c]
-            review.append({**lose, "review_reason": f"duplicate of row {win['_row']} (merged)"}); merged += 1
-        keep.append(win)
+            group.sort(key=lambda r: r.get(a.date) or "", reverse=True)
+        winner = group[0]
+        for loser in group[1:]:
+            for col in cols:
+                if not filled(winner.get(col)) and filled(loser.get(col)):
+                    change(winner["_row"], col, "", loser[col], f"filled from duplicate row {loser['_row']}")
+                    winner[col] = loser[col]
+            review.append({**loser, "review_reason": f"duplicate of row {winner['_row']} (merged)"})
+            merged += 1
+        keep.append(winner)
     keep.sort(key=lambda r: r["_row"])
 
+    # Write outputs
     os.makedirs(a.out, exist_ok=True)
-    extra = ["email_status"] + (["phone_digits"] if a.phone else []) + (["title_seniority", "title_function"] if a.title else [])
+
     def write(name, data, fields):
         with open(os.path.join(a.out, name), "w", newline="", encoding="utf-8") as fh:
-            w = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore"); w.writeheader(); w.writerows(data)
+            w = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(data)
+
+    extra = ["email_status"] + (["phone_digits"] if a.phone else []) + (["title_seniority", "title_function"] if a.title else [])
     write("import_ready.csv", keep, cols + extra)
     write("needs_review.csv", review, ["_row", "review_reason"] + cols + ["email_status"])
     write("change_log.csv", log, ["row", "column", "old", "new", "rule"])
     summary = {
-        "rows_in": len(rows), "rows_out": len(keep), "duplicates_merged": merged,
+        "rows_in": len(rows),
+        "rows_out": len(keep),
+        "duplicates_merged": merged,
         "rows_to_review": len(review),
         "email_status": dict(Counter(r["email_status"] for r in rows)),
         "changes_by_rule": dict(rules.most_common()),
         "unrecognized_values": {k: dict(v.most_common(15)) for k, v in unknown.items()},
-        "title_seniority": dict(Counter(r.get("title_seniority", "") or "(unmapped)" for r in keep)) if a.title else {},
-        "title_function": dict(Counter(r.get("title_function", "") or "(unmapped)" for r in keep)) if a.title else {},
+        "title_seniority": dict(Counter(r["title_seniority"] or "(unmapped)" for r in keep)) if a.title else {},
+        "title_function": dict(Counter(r["title_function"] or "(unmapped)" for r in keep)) if a.title else {},
     }
     with open(os.path.join(a.out, "summary.json"), "w") as fh:
         json.dump(summary, fh, indent=2)

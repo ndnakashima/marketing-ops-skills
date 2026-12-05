@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Email Preflight: pre-send checks for marketing email HTML.
 
-By Naomi D. Nakashima, helpmenaomi.com. Standard library only.
-
-Usage:
-  python3 preflight.py email.html [--subject S] [--domains a.com,b.com]
-                                  [--headers headers.txt] [--json]
+Usage: preflight.py email.html [--subject S] [--domains a.com,b.com] [--headers headers.txt] [--json]
 """
-import argparse, json, re, sys
+import argparse
+import json
+import re
+from collections import Counter
 from html.parser import HTMLParser
 from urllib.parse import urlparse, parse_qs
 
@@ -17,75 +16,90 @@ SOCIAL = re.compile(r"(^|\.)(linkedin|facebook|instagram|twitter|x|youtube|tikto
 UNSUB = re.compile(r"unsub|opt.?out|preferences|manage.?subscription", re.I)
 GENERIC = re.compile(r"^(click here|here|read more|learn more|more|link|this)$", re.I)
 HIDDEN = re.compile(r"display\s*:\s*none|max-height\s*:\s*0|opacity\s*:\s*0|mso-hide|font-size\s*:\s*0", re.I)
-UNSUPPORTED = {"script", "form", "iframe", "video", "embed", "object"}
+ADDRESS = re.compile(
+    r"\b\d{1,6}\s+[\w.]+(\s[\w.]+)*\s(street|st|avenue|ave|road|rd|blvd|boulevard|lane|ln|drive|dr|way|court|ct|place|pl|highway|hwy)\b"
+    r"|p\.?\s?o\.?\s?box\s*\d+|\b[A-Z]{2}\s+\d{5}(-\d{4})?\b|\b[A-Z]\d[A-Z]\s?\d[A-Z]\d\b", re.I)
+MERGE_TAG = re.compile(r"\{\{[^}]{1,40}\}\}|\{%[^%]{1,60}%\}|\*\|[A-Z0-9_:]{1,30}\|\*|%%[^%\s]{1,30}%%"
+                       r"|\[(?:first_?name|firstname|name|company)\]", re.I)
+PLACEHOLDER = re.compile(r"lorem ipsum|\bTODO\b|\bTBD\b|\bTK\b|\bxxx+\b|\[insert[^\]]*\]|placeholder", re.I)
+UNSUPPORTED = ("script", "form", "iframe", "video", "embed", "object")
 VOID = {"img", "br", "hr", "meta", "link", "input", "area", "base", "col", "source", "wbr"}
+ORDER = {"fail": 0, "warn": 1, "info": 2, "pass": 3}
 
 
 class Doc(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.elements = []          # (tag, attrs dict, index)
-        self.links = []             # dicts: href, text
-        self.text = []
-        self.css = []
+        self.elements, self.links, self.text, self.css = [], [], [], []
         self.title = ""
-        self._a = None
-        self._in = {"style": 0, "title": 0, "script": 0}
-        self._stack = []            # open elements: [tag, attrs, text parts]
+        self._link = None
+        self._open = []
+        self._inside = {"style": 0, "title": 0, "script": 0}
 
     def handle_starttag(self, tag, attrs):
-        a = {k.lower(): (v or "") for k, v in attrs}
-        self.elements.append((tag, a, len(self.elements)))
-        if "style" in a:
-            self.css.append(a["style"])
-        if tag in self._in:
-            self._in[tag] += 1
+        attrs = {k.lower(): v or "" for k, v in attrs}
+        self.elements.append({"tag": tag, "attrs": attrs, "text": ""})
+        if "style" in attrs:
+            self.css.append(attrs["style"])
+        if tag in self._inside:
+            self._inside[tag] += 1
         if tag == "a":
-            self._a = {"href": a.get("href", None), "text": []}
+            self._link = {"href": attrs.get("href", ""), "text": []}
         if tag not in VOID:
-            self._stack.append([tag, a, [], len(self.elements) - 1])
+            self._open.append((len(self.elements) - 1, []))
 
     def handle_endtag(self, tag):
-        if tag in self._in and self._in[tag]:
-            self._in[tag] -= 1
-        if tag == "a" and self._a is not None:
-            self._a["text"] = re.sub(r"\s+", " ", "".join(self._a["text"])).strip()
-            self.links.append(self._a)
-            self._a = None
-        for i in range(len(self._stack) - 1, -1, -1):
-            if self._stack[i][0] == tag:
-                closed = self._stack[i]
-                del self._stack[i:]
-                txt = "".join(closed[2])
-                for s in self._stack:
-                    s[2].append(txt)
-                self.elements[closed[3]] = (closed[0], closed[1], closed[3], txt)
+        if self._inside.get(tag):
+            self._inside[tag] -= 1
+        if tag == "a" and self._link:
+            self._link["text"] = " ".join("".join(self._link["text"]).split())
+            self.links.append(self._link)
+            self._link = None
+        for i in range(len(self._open) - 1, -1, -1):
+            idx, parts = self._open[i]
+            if self.elements[idx]["tag"] == tag:
+                del self._open[i:]
+                text = "".join(parts)
+                self.elements[idx]["text"] = text
+                for _, parent in self._open:
+                    parent.append(text)
                 break
 
     def handle_data(self, data):
-        if self._in["style"]:
-            self.css.append(data); return
-        if self._in["script"]:
-            return
-        if self._in["title"]:
-            self.title += data; return
-        self.text.append(data)
-        if self._a is not None:
-            self._a["text"].append(data)
-        if self._stack:
-            self._stack[-1][2].append(data)
+        if self._inside["style"]:
+            self.css.append(data)
+        elif self._inside["title"]:
+            self.title += data
+        elif not self._inside["script"]:
+            self.text.append(data)
+            if self._link:
+                self._link["text"].append(data)
+            if self._open:
+                self._open[-1][1].append(data)
+
+
+def is_unsub(link):
+    return bool(UNSUB.search(link["href"] + " " + link["text"]))
 
 
 def run(html, subject="", domains="", headers=""):
-    R = []
-    add = lambda st, cat, t, d="": R.append({"status": st, "area": cat, "check": t, "detail": d})
-    d = Doc(); d.feed(html); d.close()
-    text = re.sub(r"\s+", " ", " ".join(d.text)).strip()
-    css = "\n".join(d.css)
-    els = d.elements
-    tags = lambda name: [e for e in els if e[0] == name]
+    results = []
 
-    # Size & rendering
+    def add(status, area, check, detail=""):
+        results.append({"status": status, "area": area, "check": check, "detail": detail})
+
+    doc = Doc()
+    doc.feed(html)
+    doc.close()
+    text = " ".join(" ".join(doc.text).split())
+    css = "\n".join(doc.css)
+    els = doc.elements
+    by_tag = Counter(e["tag"] for e in els)
+
+    def tags(name):
+        return [e for e in els if e["tag"] == name]
+
+    # Size and rendering
     kb = len(html.encode("utf-8")) / 1024
     if kb > 102:
         add("fail", "Size", f"HTML is {kb:.1f} KB, over Gmail's ~102 KB clipping limit",
@@ -94,10 +108,10 @@ def run(html, subject="", domains="", headers=""):
         add("warn", "Size", f"HTML is {kb:.1f} KB, close to Gmail's ~102 KB clip", "ESP link tracking adds bytes at send time.")
     else:
         add("pass", "Size", f"HTML is {kb:.1f} KB, under Gmail's ~102 KB clip")
-    bad = {t: len(tags(t)) for t in UNSUPPORTED if tags(t)}
-    ext_css = [e for e in tags("link") if "stylesheet" in e[1].get("rel", "").lower()]
+    bad = {t: by_tag[t] for t in UNSUPPORTED if by_tag[t]}
+    ext_css = sum("stylesheet" in e["attrs"].get("rel", "").lower() for e in tags("link"))
     if ext_css:
-        bad["external stylesheet"] = len(ext_css)
+        bad["external stylesheet"] = ext_css
     if bad:
         add("warn", "Rendering", "Elements most inboxes strip or block: " + ", ".join(f"{k} x{v}" for k, v in bad.items()),
             "Gmail and Outlook remove or ignore scripts, forms, iframes, video and external CSS.")
@@ -105,30 +119,29 @@ def run(html, subject="", domains="", headers=""):
         add("pass", "Rendering", "No scripts, forms, iframes, video or external stylesheets")
 
     # Images
-    imgs = tags("img")
+    imgs = [e["attrs"] for e in tags("img")]
     if imgs:
-        no_alt = [e for e in imgs if "alt" not in e[1]]
+        no_alt = [a for a in imgs if "alt" not in a]
         if no_alt:
             add("fail", "Images", f"{len(no_alt)} of {len(imgs)} images have no alt attribute",
-                "Missing: " + ", ".join((e[1].get("src", "") .split("/")[-1] or "(no src)") for e in no_alt[:5]))
+                "Missing: " + ", ".join(a.get("src", "").split("/")[-1] or "(no src)" for a in no_alt[:5]))
         else:
             add("pass", "Images", "Every image has an alt attribute")
-        empty = [e for e in imgs if e[1].get("alt", None) == ""]
-        if empty:
-            add("info", "Images", f"{len(empty)} image(s) use alt=\"\" (decorative)", "Fine for spacers; make sure none carry words or a CTA.")
-        no_w = [e for e in imgs if "width" not in e[1]]
-        if no_w:
-            add("warn", "Images", f"{len(no_w)} image(s) lack a width attribute", "Outlook for Windows ignores CSS widths.")
+        decorative = sum(a.get("alt") == "" for a in imgs)
+        if decorative:
+            add("info", "Images", f"{decorative} image(s) use alt=\"\" (decorative)", "Fine for spacers; make sure none carry words or a CTA.")
+        no_width = sum("width" not in a for a in imgs)
+        if no_width:
+            add("warn", "Images", f"{no_width} image(s) lack a width attribute", "Outlook for Windows ignores CSS widths.")
         else:
             add("pass", "Images", "All images set a width attribute")
-        for label, test in (("load over http://", lambda s: s.lower().startswith("http:")),
-                            ("are base64-embedded (blocked by many clients)", lambda s: s.lower().startswith("data:"))):
-            n = [e for e in imgs if test(e[1].get("src", ""))]
-            if n:
-                add("warn", "Images", f"{len(n)} image(s) {label}")
-        nosrc = [e for e in imgs if not e[1].get("src", "").strip()]
-        if nosrc:
-            add("fail", "Images", f"{len(nosrc)} image(s) have an empty src")
+        for prefix, label in (("http:", "load over http://"), ("data:", "are base64-embedded (blocked by many clients)")):
+            count = sum(a.get("src", "").lower().startswith(prefix) for a in imgs)
+            if count:
+                add("warn", "Images", f"{count} image(s) {label}")
+        no_src = sum(not a.get("src", "").strip() for a in imgs)
+        if no_src:
+            add("fail", "Images", f"{no_src} image(s) have an empty src")
         if len(text) < 300:
             add("warn", "Images", f"Very little live text ({len(text)} characters) next to {len(imgs)} image(s)",
                 "Image-heavy emails look spammy to filters and go blank with images off.")
@@ -136,144 +149,142 @@ def run(html, subject="", domains="", headers=""):
         add("info", "Images", "No images found")
 
     # Links
-    links = d.links
-    dead = [l for l in links if l["href"] is None or l["href"].strip() in ("", "#") or l["href"].strip().lower().startswith("javascript:")]
+    links = doc.links
+    dead = [l for l in links if l["href"].strip() in ("", "#") or l["href"].strip().lower().startswith("javascript:")]
     if dead:
-        add("fail", "Links", f"{len(dead)} link(s) go nowhere (empty, # or javascript:)", ", ".join(repr(l["text"] or "(no text)") for l in dead[:5]))
+        add("fail", "Links", f"{len(dead)} link(s) go nowhere (empty, # or javascript:)",
+            ", ".join(repr(l["text"] or "(no text)") for l in dead[:5]))
     else:
         add("pass", "Links", f"No empty or placeholder links ({len(links)} total)")
     web = []
     for l in links:
         try:
-            u = urlparse((l["href"] or "").strip())
+            url = urlparse(l["href"].strip())
         except ValueError:
             continue
-        if u.scheme in ("http", "https") and u.hostname:
-            web.append((l, u))
-    insecure = [u for l, u in web if u.scheme == "http"]
+        if url.scheme in ("http", "https") and url.hostname:
+            web.append((l, url))
+    insecure = [u for _, u in web if u.scheme == "http"]
     if insecure:
         add("warn", "Links", f"{len(insecure)} link(s) use http://", ", ".join(u.netloc + u.path for u in insecure[:5]))
-    short = sorted({u.hostname for l, u in web if u.hostname.lower() in SHORTENERS})
+    short = sorted({u.hostname for _, u in web if u.hostname.lower() in SHORTENERS})
     if short:
         add("warn", "Links", "Public link shorteners: " + ", ".join(short), "Filters penalize them. Use your own domain or a branded short domain.")
     else:
         add("pass", "Links", "No public link shorteners")
-    gen = [l for l in links if GENERIC.match(l["text"] or "")]
-    if gen:
-        add("warn", "Accessibility", f"{len(gen)} link(s) say only '{gen[0]['text']}'", "Link text should say where it goes.")
+    generic = [l for l in links if GENERIC.match(l["text"])]
+    if generic:
+        add("warn", "Accessibility", f"{len(generic)} link(s) say only '{generic[0]['text']}'", "Link text should say where it goes.")
 
     # UTMs
-    dl = [re.sub(r"^https?://", "", x.strip().lower()).split("/")[0] for x in domains.split(",") if x.strip()]
-    def owned(l, u):
-        h = u.hostname.lower()
-        if UNSUB.search((l["href"] or "") + " " + (l["text"] or "")) or SOCIAL.search(h):
+    own_domains = [re.sub(r"^https?://", "", d.strip().lower()).split("/")[0] for d in domains.split(",") if d.strip()]
+
+    def is_content_link(link, url):
+        host = url.hostname.lower()
+        if is_unsub(link) or SOCIAL.search(host):
             return False
-        return any(h == x or h.endswith("." + x) for x in dl) if dl else h not in SHORTENERS
-    own = [(l, u) for l, u in web if owned(l, u)]
-    if own:
-        qs = [{k: v[0] for k, v in parse_qs(u.query).items()} for l, u in own]
-        miss = [own[i][1] for i, q in enumerate(qs) if not all(q.get(k) for k in ("utm_source", "utm_medium", "utm_campaign"))]
-        if miss:
-            add("warn", "Tracking", f"{len(miss)} of {len(own)} content links missing utm_source, utm_medium or utm_campaign",
-                ", ".join(u.netloc + u.path for u in miss[:5]))
+        if own_domains:
+            return any(host == d or host.endswith("." + d) for d in own_domains)
+        return host not in SHORTENERS
+
+    content = [(u, {k: v[0] for k, v in parse_qs(u.query).items()}) for l, u in web if is_content_link(l, u)]
+    if content:
+        missing = [u for u, q in content if not all(q.get(k) for k in ("utm_source", "utm_medium", "utm_campaign"))]
+        if missing:
+            add("warn", "Tracking", f"{len(missing)} of {len(content)} content links missing utm_source, utm_medium or utm_campaign",
+                ", ".join(u.netloc + u.path for u in missing[:5]))
         else:
-            add("pass", "Tracking", f"All {len(own)} content links carry source, medium and campaign")
-        camps = sorted({q["utm_campaign"] for q in qs if q.get("utm_campaign")})
-        if len(camps) > 1:
-            add("warn", "Tracking", f"{len(camps)} different utm_campaign values in one email", ", ".join(camps))
-        messy = sorted({v for q in qs for k, v in q.items() if k.startswith("utm_") and re.search(r"[A-Z\s]", v)})
+            add("pass", "Tracking", f"All {len(content)} content links carry source, medium and campaign")
+        campaigns = sorted({q["utm_campaign"] for _, q in content if q.get("utm_campaign")})
+        if len(campaigns) > 1:
+            add("warn", "Tracking", f"{len(campaigns)} different utm_campaign values in one email", ", ".join(campaigns))
+        messy = sorted({v for _, q in content for k, v in q.items() if k.startswith("utm_") and re.search(r"[A-Z\s]", v)})
         if messy:
             add("warn", "Tracking", "UTM values with capitals or spaces (GA4 is case-sensitive)", ", ".join(messy[:6]))
-        if not dl:
+        if not own_domains:
             add("info", "Tracking", "Pass --domains to limit UTM checks to the sender's own sites")
 
     # Compliance
-    if any(UNSUB.search((l["href"] or "") + " " + (l["text"] or "")) for l in links):
+    if any(is_unsub(l) for l in links):
         add("pass", "Compliance", "Unsubscribe or preferences link found in the body")
     else:
         add("fail", "Compliance", "No visible unsubscribe link", "Ignore only if the ESP injects the footer at send time.")
-    H = {}
-    for line in re.sub(r"\r?\n[ \t]+", " ", headers).splitlines():
-        m = re.match(r"^([\w-]+):\s*(.*)$", line)
-        if m:
-            H[m.group(1).lower()] = m.group(2)
     if not headers.strip():
         add("info", "Compliance", "No headers given; one-click unsubscribe not checked",
             "Gmail and Yahoo require List-Unsubscribe + List-Unsubscribe-Post (RFC 8058) for bulk senders.")
     else:
-        lu = H.get("list-unsubscribe")
-        if not lu:
+        found = dict(m.groups() for m in re.finditer(r"^([\w-]+):[ \t]*(.*)$", re.sub(r"\r?\n[ \t]+", " ", headers), re.M))
+        found = {k.lower(): v for k, v in found.items()}
+        unsub = found.get("list-unsubscribe")
+        if not unsub:
             add("fail", "Compliance", "No List-Unsubscribe header")
-        elif re.search(r"<https://", lu, re.I):
+        elif re.search(r"<https://", unsub, re.I):
             add("pass", "Compliance", "List-Unsubscribe has an https URL")
         else:
             add("warn", "Compliance", "List-Unsubscribe has no https URL", "A mailto: alone doesn't qualify for one-click.")
-        if re.search(r"list-unsubscribe=one-click", H.get("list-unsubscribe-post", ""), re.I):
+        if re.search(r"list-unsubscribe=one-click", found.get("list-unsubscribe-post", ""), re.I):
             add("pass", "Compliance", "List-Unsubscribe-Post: List-Unsubscribe=One-Click is set")
         else:
             add("fail", "Compliance", "Missing List-Unsubscribe-Post: List-Unsubscribe=One-Click")
-    addr = re.compile(r"\b\d{1,6}\s+[\w.]+(\s[\w.]+)*\s(street|st|avenue|ave|road|rd|blvd|boulevard|lane|ln|drive|dr|way|court|ct|place|pl|highway|hwy)\b"
-                      r"|p\.?\s?o\.?\s?box\s*\d+|\b[A-Z]{2}\s+\d{5}(-\d{4})?\b|\b[A-Z]\d[A-Z]\s?\d[A-Z]\d\b", re.I)
-    if addr.search(text):
+    if ADDRESS.search(text):
         add("pass", "Compliance", "Looks like a postal address is included")
     else:
         add("warn", "Compliance", "No postal address detected", "CAN-SPAM requires a physical postal address.")
 
     # Accessibility
-    html_el = tags("html")
-    if html_el and html_el[0][1].get("lang"):
+    root = tags("html")
+    if root and root[0]["attrs"].get("lang"):
         add("pass", "Accessibility", "lang is set on the html tag")
     else:
         add("warn", "Accessibility", "No lang attribute on the html tag")
-    if d.title.strip():
+    if doc.title.strip():
         add("pass", "Accessibility", "Document has a title")
     else:
         add("warn", "Accessibility", "No <title>")
-    tbl = tags("table")
-    layout = [e for e in tbl if e[1].get("role") != "presentation"]
-    if tbl:
+    tables = tags("table")
+    if tables:
+        layout = sum(t["attrs"].get("role") != "presentation" for t in tables)
         if layout:
-            add("warn", "Accessibility", f"{len(layout)} of {len(tbl)} tables lack role=\"presentation\"")
+            add("warn", "Accessibility", f"{layout} of {len(tables)} tables lack role=\"presentation\"")
         else:
             add("pass", "Accessibility", "All tables are marked role=\"presentation\"")
-    if any(e[0] in ("h1", "h2", "h3") for e in els):
+    if by_tag["h1"] or by_tag["h2"] or by_tag["h3"]:
         add("pass", "Accessibility", "Uses real headings")
     else:
         add("info", "Accessibility", "No heading tags")
-    small = [float(m) for m in re.findall(r"font-size\s*:\s*(\d+(?:\.\d+)?)px", css, re.I) if float(m) < 14]
+    small = [float(s) for s in re.findall(r"font-size\s*:\s*(\d+(?:\.\d+)?)px", css, re.I) if float(s) < 14]
     if small:
         add("warn", "Accessibility", f"Text set below 14px (smallest {min(small):g}px)")
 
-    # Mobile & dark mode
-    metas = tags("meta")
-    if any(e[1].get("name", "").lower() == "viewport" for e in metas):
+    # Mobile and dark mode
+    meta_names = [e["attrs"].get("name", "").lower() for e in tags("meta")]
+    if "viewport" in meta_names:
         add("pass", "Mobile", "Has a viewport meta tag")
     else:
         add("warn", "Mobile", "No viewport meta tag")
-    wide = [e for e in els if re.match(r"^\d+$", e[1].get("width", "")) and int(e[1]["width"]) > 640]
+    wide = sum(e["attrs"].get("width", "").isdecimal() and int(e["attrs"]["width"]) > 640 for e in els)
     if wide:
-        add("warn", "Mobile", f"{len(wide)} element(s) wider than 640px")
-    has_cs = any(e[1].get("name", "").lower() in ("color-scheme", "supported-color-schemes") for e in metas)
-    if has_cs or re.search(r"prefers-color-scheme", css, re.I):
+        add("warn", "Mobile", f"{wide} element(s) wider than 640px")
+    if {"color-scheme", "supported-color-schemes"} & set(meta_names) or re.search(r"prefers-color-scheme", css, re.I):
         add("pass", "Dark mode", "Declares dark mode support")
     else:
         add("warn", "Dark mode", "No color-scheme meta or prefers-color-scheme styles", "Apple Mail and Outlook will invert colors on their own.")
 
     # Content
-    body_start = next((e[2] for e in els if e[0] == "body"), 0)
-    early = [e for e in els if e[2] > body_start][:15]
-    pre = next((e for e in early if HIDDEN.search(e[1].get("style", "")) and len(e) > 3 and e[3].strip()), None)
-    if pre:
-        n = len(pre[3].strip())
-        add("warn" if n < 40 or n > 140 else "pass", "Content", f"Preheader found ({n} characters)", pre[3].strip()[:100])
+    body = next((i for i, e in enumerate(els) if e["tag"] == "body"), 0)
+    preheader = next((e["text"].strip() for e in els[body + 1:body + 16]
+                      if HIDDEN.search(e["attrs"].get("style", "")) and e["text"].strip()), "")
+    if preheader:
+        n = len(preheader)
+        add("warn" if n < 40 or n > 140 else "pass", "Content", f"Preheader found ({n} characters)", preheader[:100])
     else:
         add("warn", "Content", "No hidden preheader text", "The inbox preview will show whatever text comes first.")
-    mt = sorted(set(re.findall(r"\{\{[^}]{1,40}\}\}|\{%[^%]{1,60}%\}|\*\|[A-Z0-9_:]{1,30}\|\*|%%[^%\s]{1,30}%%|\[(?:first_?name|firstname|name|company)\]", html, re.I)))
-    if mt:
-        nofb = [t for t in mt if t.startswith("{{") and not re.search(r"default|\|\||fallback|or\s", t)]
-        add("warn" if nofb else "info", "Content", f"{len(mt)} merge tag(s) found",
-            ("No fallback on: " + ", ".join(nofb) + ". " if nofb else "") + "All: " + " ".join(mt[:10]))
-    ph = re.search(r"lorem ipsum|\bTODO\b|\bTBD\b|\bTK\b|\bxxx+\b|\[insert[^\]]*\]|placeholder", text, re.I)
+    merge_tags = sorted(set(MERGE_TAG.findall(html)))
+    if merge_tags:
+        no_fallback = [t for t in merge_tags if t.startswith("{{") and not re.search(r"default|\|\||fallback|or\s", t)]
+        add("warn" if no_fallback else "info", "Content", f"{len(merge_tags)} merge tag(s) found",
+            ("No fallback on: " + ", ".join(no_fallback) + ". " if no_fallback else "") + "All: " + " ".join(merge_tags[:10]))
+    ph = PLACEHOLDER.search(text)
     if ph:
         add("fail", "Content", f"Placeholder text left in: '{ph.group(0)}'", "..." + text[max(0, ph.start() - 30):ph.start() + 60] + "...")
     else:
@@ -281,15 +292,19 @@ def run(html, subject="", domains="", headers=""):
     s = subject.strip()
     if s:
         issues = []
-        if len(s) > 60: issues.append(f"{len(s)} characters (phones cut off around 40-60)")
-        if len(s) > 8 and s == s.upper() and re.search(r"[A-Z]", s): issues.append("all caps")
-        if re.search(r"!{2,}|\?{2,}|\${2,}", s): issues.append("repeated punctuation")
-        if re.search(r"\b(free|act now|guaranteed|winner|urgent|100%)", s, re.I): issues.append("wording spam filters watch for")
+        if len(s) > 60:
+            issues.append(f"{len(s)} characters (phones cut off around 40-60)")
+        if len(s) > 8 and s == s.upper() and re.search(r"[A-Z]", s):
+            issues.append("all caps")
+        if re.search(r"!{2,}|\?{2,}|\${2,}", s):
+            issues.append("repeated punctuation")
+        if re.search(r"\b(free|act now|guaranteed|winner|urgent|100%)", s, re.I):
+            issues.append("wording spam filters watch for")
         if issues:
             add("warn", "Subject", "Subject line: " + "; ".join(issues), s)
         else:
             add("pass", "Subject", f"Subject line is {len(s)} characters, no caps or spam wording")
-    return R
+    return results
 
 
 def main():
@@ -300,19 +315,27 @@ def main():
     p.add_argument("--headers", default="")
     p.add_argument("--json", action="store_true")
     a = p.parse_args()
-    html = open(a.file, encoding="utf-8", errors="replace").read()
-    hdr = open(a.headers, encoding="utf-8", errors="replace").read() if a.headers else ""
-    R = run(html, a.subject, a.domains, hdr)
-    order = {"fail": 0, "warn": 1, "info": 2, "pass": 3}
-    R.sort(key=lambda r: order[r["status"]])
-    c = {k: sum(r["status"] == k for r in R) for k in order}
-    score = max(0, 100 - c["fail"] * 10 - c["warn"] * 3)
-    verdict = f"Fix {c['fail']} issue(s) before sending" if c["fail"] else ("Send with care" if c["warn"] > 2 else "Cleared for send")
+    with open(a.file, encoding="utf-8", errors="replace") as f:
+        html = f.read()
+    headers = ""
+    if a.headers:
+        with open(a.headers, encoding="utf-8", errors="replace") as f:
+            headers = f.read()
+
+    results = sorted(run(html, a.subject, a.domains, headers), key=lambda r: ORDER[r["status"]])
+    counts = {k: sum(r["status"] == k for r in results) for k in ORDER}
+    score = max(0, 100 - counts["fail"] * 10 - counts["warn"] * 3)
+    if counts["fail"]:
+        verdict = f"Fix {counts['fail']} issue(s) before sending"
+    else:
+        verdict = "Send with care" if counts["warn"] > 2 else "Cleared for send"
+
     if a.json:
-        print(json.dumps({"score": score, "verdict": verdict, "counts": c, "results": R}, indent=2)); return
+        print(json.dumps({"score": score, "verdict": verdict, "counts": counts, "results": results}, indent=2))
+        return
     print(f"EMAIL PREFLIGHT  score {score}/100  |  {verdict}")
-    print(f"fails {c['fail']}  warnings {c['warn']}  notes {c['info']}  passed {c['pass']}\n")
-    for r in R:
+    print(f"fails {counts['fail']}  warnings {counts['warn']}  notes {counts['info']}  passed {counts['pass']}\n")
+    for r in results:
         print(f"[{r['status'].upper():4}] {r['area']}: {r['check']}")
         if r["detail"]:
             print(f"        {r['detail']}")
