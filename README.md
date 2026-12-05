@@ -1,6 +1,6 @@
 # Marketing Ops Skills for Claude
 
-**12 free, open-source Claude skills for marketing operations**, by [Naomi D. Nakashima](https://helpmenaomi.com/).
+**12 free, open-source Claude skills for marketing operations**, by [Naomi D. Nakashima](https://helpmenaomi.com/). Browse them all on the [skills page](https://helpmenaomi.com/free-marketing-ops-claude-skills/).
 
 Each skill does one job that marketing ops people do every week. Add one to Claude, and it switches on whenever you're doing that kind of work: pasting an email, uploading a contact export, planning a migration.
 
@@ -62,8 +62,10 @@ Campaigns and automation                                  4 skills
 
 ### In the Claude app (claude.ai, desktop or mobile)
 1. Download the skill's zip above. Don't unzip it.
-2. In Claude, open **Settings › Capabilities**, make sure code execution is on, and upload the zip under **Skills**.
-3. Turn the skill on. It runs automatically when your request matches what it's for.
+2. In Claude, open **Plugins** in the sidebar, click **Add**, then **Upload**. Or go straight to [claude.ai/plugins/new/upload](https://claude.ai/plugins/new/upload).
+3. Upload the zip and switch the skill on. It runs automatically when your request matches what it's for.
+
+Skills need code execution turned on (**Settings › Capabilities**).
 
 ### In Claude Code
 ```
@@ -76,7 +78,7 @@ Each plugin installs one group of four skills.
 
 ## Free MCP servers that pair with these skills
 
-Three skills get live data from free, read-only MCP servers. Add one in Claude under **Customize › Connectors › Add custom connector**, paste the URL, and leave sign-in off.
+Three skills get live data from free, read-only MCP servers. In Claude, open **Plugins**, click **Add**, add it as a custom connector, paste the URL, and leave sign-in off.
 
 | Server | URL |
 |---|---|
